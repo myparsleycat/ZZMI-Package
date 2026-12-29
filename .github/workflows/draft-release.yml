@@ -1,0 +1,54 @@
+name: Draft Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Upstream version and fork revision (e.g. 1.5.3.1)"
+        required: true
+        type: string
+
+concurrency:
+  group: draft-release
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build ZZMI package
+        run: |
+          python3 scripts/package_release.py "$VERSION" --output-dir "$RUNNER_TEMP/release"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION"; then
+            echo "::error::Tag v$VERSION already exists"
+            exit 1
+          else
+            test "$?" = 2
+          fi
+      - name: Attest package and release version
+        id: attest
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            ${{ runner.temp }}/release/ZZMI-PACKAGE-v${{ inputs.version }}.zip
+            ${{ runner.temp }}/release/zzmi-package-release-version
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          base="$RUNNER_TEMP/release/ZZMI-PACKAGE-v$VERSION"
+          cp "$BUNDLE" "$base.sigstore.json"
+          gh release create "v$VERSION" --draft --target "$GITHUB_SHA" \
+            --title "ZZMI v$VERSION" --notes "Based on ZZMI ${VERSION%.*}." \
+            "$base.zip" "$base.sigstore.json"
