@@ -1,0 +1,12 @@
+[
+  {
+    "id": "katmatcapfx",
+    "name": "KatMatcapFX v1.3",
+    "apis": ["dx11", "dx12"]
+  },
+  {
+    "id": "rabbitfx",
+    "name": "RabbitFX",
+    "apis": ["dx11", "dx12"]
+  }
+]

@@ -28,19 +28,21 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Build release package
+      - name: Build importer and dependency archives
         id: plan
         run: node .github/release/draft-release.mjs plan
         env:
           VERSION: ${{ inputs.version }}
           GITHUB_TOKEN: ${{ github.token }}
-      - name: Attest release package
+      - name: Attest release assets
         id: attest
         if: steps.plan.outputs.version != ''
         uses: actions/attest@v4
         with:
           subject-path: |
             ${{ steps.plan.outputs.archive }}
+            ${{ steps.plan.outputs.dependencies }}
+            ${{ steps.plan.outputs.manifest }}
             ${{ steps.plan.outputs.compatibility }}
             ${{ steps.plan.outputs.version-file }}
       - name: Create draft release

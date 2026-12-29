@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, copyFileSync, readFileSync, renameSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -9,14 +9,23 @@ const outputDir = join(process.env.RUNNER_TEMP, "release");
 const releasesPath = `repos/${process.env.GITHUB_REPOSITORY}/releases`;
 const versionSubject = "zzmi-package-release-version";
 
-function archiveName(version, releases) {
+function releaseFiles(version, releases) {
   const { requires } = JSON.parse(readFileSync(join(root, "compatibility.json"), "utf8"));
   const protectedName = requires.length > 0 || releases.some(({ assets }) =>
     assets.some(({ name }) => name.endsWith("-nhd.zip")));
-  return `ZZMI-PACKAGE-v${version}${protectedName ? "-nhd" : ""}.zip`;
+  const depsVersion = git("show", "HEAD:Dependency/VERSION");
+  if (!/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(depsVersion)) {
+    throw new Error("Dependency/VERSION must contain a version in X.Y.Z format.");
+  }
+  return {
+    archive: `ZZMI-PACKAGE-v${version}${protectedName ? "-nhd" : ""}.zip`,
+    dependencies: `ZZMI-DEPS-v${depsVersion}.zip`,
+    compatibility: "compatibility.json",
+    manifest: "dependencies.json",
+  };
 }
 
-async function checkDraft(releases, version, sha) {
+async function checkDraft(releases, version, sha, files) {
   const tag = `v${version}`;
   const draft = releases.find(({ tag_name }) => tag_name === tag);
   if (draft && (!draft.draft || draft.target_commitish !== sha)) {
@@ -29,8 +38,7 @@ async function checkDraft(releases, version, sha) {
       throw new Error(`Tag ${tag} does not belong to this draft.`);
     }
   }
-  const archive = archiveName(version, releases);
-  if (draft?.assets.some(({ name }) => name.endsWith(".zip") && name !== archive)) {
+  if (draft?.assets.some(({ name }) => name.endsWith(".zip") && !Object.values(files).includes(name))) {
     throw new Error(`Conflicting package in draft ${tag}.`);
   }
   return draft;
@@ -88,9 +96,9 @@ function sha256(data) {
   return createHash("sha256").update(data).digest("hex");
 }
 
-function requireAttested(bundle, version, archive, declaration) {
+function requireAttested(bundle, version, assets) {
   const statement = JSON.parse(Buffer.from(bundle.dsseEnvelope.payload, "base64").toString("utf8"));
-  for (const { name, digest } of [archive, declaration, { name: versionSubject, digest: `sha256:${sha256(version)}` }]) {
+  for (const { name, digest } of [...assets, { name: versionSubject, digest: `sha256:${sha256(version)}` }]) {
     const hash = statement.subject.find((subject) => subject.name === name)?.digest?.sha256;
     if (!hash || digest !== `sha256:${hash}`) {
       throw new Error(`${bundleName(version)} does not attest ${name}.`);
@@ -98,15 +106,14 @@ function requireAttested(bundle, version, archive, declaration) {
   }
 }
 
-async function completeDraft(release, version, archiveName) {
+async function completeDraft(release, version, files) {
   const uploaded = (name) => release?.assets.find((asset) =>
     asset.name === name && asset.state === "uploaded" && asset.size > 0);
-  const archive = uploaded(archiveName);
-  const declaration = uploaded("compatibility.json");
+  const assets = Object.values(files).map(uploaded);
   const bundle = uploaded(bundleName(version));
-  if (!archive || !declaration || !bundle) return false;
+  if (!bundle || assets.some((asset) => !asset)) return false;
   const data = await github(`${releasesPath}/assets/${bundle.id}`, "GET", undefined, { Accept: "application/octet-stream" });
-  requireAttested(data, version, archive, declaration);
+  requireAttested(data, version, assets);
   return true;
 }
 
@@ -125,9 +132,9 @@ async function plan() {
     throw new Error("Expected an upstream version and a positive fork revision.");
   }
   const releases = await listReleases();
-  const release = await checkDraft(releases, version, sha);
-  const archive = archiveName(version, releases);
-  if (await completeDraft(release, version, archive)) {
+  const files = releaseFiles(version, releases);
+  const release = await checkDraft(releases, version, sha, files);
+  if (await completeDraft(release, version, files)) {
     report(`Draft already has all assets: ${release.html_url}`);
     setOutputs({ version: "" });
     return;
@@ -138,10 +145,14 @@ async function plan() {
   const compatibility = join(outputDir, "compatibility.json");
   execFileSync(python, ["-I", join(root, "scripts", "release_compatibility.py"),
     process.env.GITHUB_REPOSITORY, version, compatibility], { stdio: "inherit" });
-  if (archive.endsWith("-nhd.zip")) {
-    renameSync(join(outputDir, `ZZMI-PACKAGE-v${version}.zip`), join(outputDir, archive));
+  if (files.archive.endsWith("-nhd.zip")) {
+    renameSync(join(outputDir, `ZZMI-PACKAGE-v${version}.zip`), join(outputDir, files.archive));
   }
-  setOutputs({ version, archive: join(outputDir, archive), compatibility, "version-file": join(outputDir, versionSubject) });
+  setOutputs({
+    version,
+    ...Object.fromEntries(Object.entries(files).map(([key, name]) => [key, join(outputDir, name)])),
+    "version-file": join(outputDir, versionSubject),
+  });
 }
 
 async function publish() {
@@ -152,44 +163,56 @@ async function publish() {
   }
   const gitTag = `v${version}`;
   const releases = await listReleases();
-  let release = await checkDraft(releases, version, sha);
-  const archive = join(outputDir, archiveName(version, releases));
-  const notice = archive.endsWith("-nhd.zip") ? `Use a compatibility-aware Nahida Desktop build to install ${basename(archive)}.\n\n` : "";
-  const compatibility = join(outputDir, "compatibility.json");
-  const bundle = join(outputDir, bundleName(version));
-  copyFileSync(process.env.ATTESTATION_BUNDLE, bundle);
-  const asset = (path) => ({ name: basename(path), digest: `sha256:${sha256(readFileSync(path))}` });
-  requireAttested(JSON.parse(readFileSync(bundle, "utf8")), version, asset(archive), asset(compatibility));
+  const files = releaseFiles(version, releases);
+  let release = await checkDraft(releases, version, sha, files);
+  const notice = files.archive.endsWith("-nhd.zip") ? `Use a compatibility-aware Nahida Desktop build to install ${files.archive}.\n\n` : "";
+  const bundle = bundleName(version);
+  copyFileSync(process.env.ATTESTATION_BUNDLE, join(outputDir, bundle));
+  const readAsset = (name) => {
+    const data = readFileSync(join(outputDir, name));
+    return { name, data, digest: `sha256:${sha256(data)}` };
+  };
+  const assets = Object.values(files).map(readAsset);
+  const provenance = readAsset(bundle);
+  requireAttested(JSON.parse(provenance.data.toString("utf8")), version, assets);
+
+  const deps = assets.find(({ name }) => name === files.dependencies);
+  const conflict = releases.find((other) => other !== release && other.assets.some(
+    ({ name, digest }) => name === deps.name && digest !== deps.digest));
+  if (conflict) {
+    throw new Error(`Update Dependency/VERSION. The digest of ${deps.name} does not match ${conflict.tag_name}.`);
+  }
 
   try {
     release ??= await github(releasesPath, "POST", JSON.stringify({
       tag_name: gitTag,
       target_commitish: sha,
       name: `ZZMI ${gitTag}`,
-      body: notice + `Based on ZZMI ${version.split(".").slice(0, 3).join(".")}.`,
+      body: notice + `Based on ZZMI ${version.split(".").slice(0, 3).join(".")}.\n\n` +
+        `Optional dependencies are in \`${files.dependencies}\`. See \`dependencies.json\` for supported APIs. ` +
+        "Copy the required folders into Mods and keep one enabled copy of each.",
       draft: true,
     }));
 
     // Remove the old bundle first so a partial upload cannot pass the retry check.
     const uploadUrl = release.upload_url.split("{")[0];
-    const assets = [[archive, "application/zip"], [compatibility, "application/json"], [bundle, "application/json"]];
-    for (const [path] of assets.toReversed()) {
-      const existing = release.assets?.find((asset) => asset.name === basename(path));
+    const uploads = [...assets, provenance];
+    for (const { name } of uploads.toReversed()) {
+      const existing = release.assets?.find((asset) => asset.name === name);
       if (existing) {
         await github(`${releasesPath}/assets/${existing.id}`, "DELETE");
       }
     }
-    for (const [path, contentType] of assets) {
-      const name = basename(path);
+    for (const { name, data, digest } of uploads) {
+      const contentType = name.endsWith(".zip") ? "application/zip" : "application/json";
       const url = new URL(uploadUrl);
       url.searchParams.set("name", name);
-      const data = readFileSync(path);
       const uploaded = await github(url, "POST", data, { "Content-Type": contentType });
-      if (uploaded.name !== name || uploaded.state !== "uploaded" || uploaded.digest !== `sha256:${sha256(data)}`) {
+      if (uploaded.name !== name || uploaded.state !== "uploaded" || uploaded.digest !== digest) {
         throw new Error(`Upload verification failed for ${name}.`);
       }
     }
-    report(`Draft release ${gitTag} with ${basename(archive)}, compatibility and provenance: ${release.html_url}`);
+    report(`Draft release ${gitTag} with ${uploads.map(({ name }) => name).join(", ")}: ${release.html_url}`);
   } catch (error) {
     if (release) {
       console.error(`Draft release: ${release.html_url}`);
