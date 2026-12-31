@@ -3,5 +3,14 @@
   "component": "importer:ZZMI",
   "source": "myparsleycat",
   "provides": [],
-  "requires": []
+  "requires": [
+    {
+      "target": "xxmi-libs",
+      "features": [
+        "dx12_skinning_replay",
+        "dxbc_tbuffer_fingerprints",
+        "dxbc_direct_ps_fingerprints"
+      ]
+    }
+  ]
 }

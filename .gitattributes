@@ -1,0 +1,2 @@
+# The texture debugger indexes fixed 32-byte records, including padding and LF.
+ZZMI/Core/Debugger/Texture/FormatNames.txt -text -diff

@@ -1,6 +1,8 @@
 Debugging:
-To enable, remove ';' before 'include = Core/Debugger/Debugger.ini' in d3dx.ini 
-[SHIFT] + [F12]: Toggle Debug Output (refer to Core/Debugger/Debugger.ini)
+To enable the debuggers, uncomment include = Core\Debugger\Includes.ini in d3dx.ini
+[SHIFT] + [F12] toggles buffer output. See Core/Debugger/BufferDebugger.ini.
+Run CommandList\Debugger\Texture\Textures in a draw override to inspect textures.
+[T] toggles the grid, [M] switches sources, [G] changes the slot range, [N] and [B] cycle passes and index buffers.
 
 Hunting Mode Hotkeys (NumPad):
 [0]: Toggle Hunting Mode
